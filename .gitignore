@@ -1,0 +1,18 @@
+# Generated audio folders & background audio file
+raw_hymns/
+challenges_output/
+voice_cache/
+chaos_bg
+chaos_bg.*
+
+# Python & environment artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.env
+*.egg-info/
+.pytest_cache/
+.streamlit/secrets.toml
