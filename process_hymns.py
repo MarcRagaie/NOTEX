@@ -1,97 +1,34 @@
+# process_hymns.py
+import hashlib
 from io import BytesIO
 import json
 import os
+from pathlib import Path
+import re
 import subprocess
+from gtts import gTTS
 import imageio_ffmpeg
-from pydub import AudioSegment
+
+BASE_DIR = Path(__file__).resolve().parent
+VOICE_CACHE_DIR = str(BASE_DIR / "voice_cache")
+MANIFEST_FILE = str(BASE_DIR / "voice_cache" / "voice_manifest.json")
+
+VOICE_NOISE_AMP = 0.02
+
+ROBOT_VOICE_FILTER = (
+    f"[0:a]"
+    f"asetrate=44100*0.78,aresample=44100,atempo=1.15,"
+    f"highpass=f=220,lowpass=f=2800,"
+    f"flanger=delay=6:depth=4:regen=55:width=70,"
+    f"tremolo=f=12:d=0.35"
+    f"[robot];"
+    f"anoisesrc=color=white:amplitude={VOICE_NOISE_AMP}[noise];"
+    f"[robot][noise]amix=inputs=2:duration=first:weights=1 1[out]"
+)
 
 
-def load_audio_safely(input_path: str) -> AudioSegment:
-    """Loads an audio file using bundled FFmpeg via subprocess."""
+def _apply_robot_effect_to_mp3(mp3_bytes: bytes) -> bytes:
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    process = subprocess.Popen(
-        [ffmpeg_exe, "-i", input_path, "-f", "wav", "pipe:1"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    stdout, stderr = process.communicate()
-    if process.returncode != 0:
-        raise RuntimeError(f"FFmpeg load failed: {stderr.decode('utf-8', errors='ignore')}")
-    return AudioSegment.from_wav(BytesIO(stdout))
-
-
-def save_audio_safely(audio: AudioSegment, output_path: str) -> None:
-    """Exports an unmodified AudioSegment to MP3 via bundled FFmpeg."""
-    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    wav_io = BytesIO()
-    audio.export(wav_io, format="wav")
-    wav_bytes = wav_io.getvalue()
-
-    process = subprocess.Popen(
-        [
-            ffmpeg_exe,
-            "-y",
-            "-i",
-            "pipe:0",
-            "-codec:a",
-            "libmp3lame",
-            "-b:a",
-            "192k",
-            output_path,
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    stdout, stderr = process.communicate(input=wav_bytes)
-    if process.returncode != 0:
-        raise RuntimeError(f"FFmpeg export failed: {stderr.decode('utf-8', errors='ignore')}")
-
-AudioSegment.converter = imageio_ffmpeg.get_ffmpeg_exe()
-
-
-def save_difficulty_audio(audio: AudioSegment, output_path: str, difficulty: str) -> None:
-    """Applies speed, pitch, robot modulation, and noise filters for each difficulty."""
-    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    wav_io = BytesIO()
-    audio.export(wav_io, format="wav")
-    wav_bytes = wav_io.getvalue()
-
-    if os.path.exists(output_path):
-        os.remove(output_path)
-
-    if difficulty == "Low":
-        chain = (
-            "asetrate=44100*1.12,aresample=44100,atempo=1.5,"
-            "highpass=f=320,lowpass=f=2800,flanger=delay=6:depth=3:regen=40:width=70"
-        )
-        noise_amp = 0.02
-    elif difficulty == "Medium":
-        chain = (
-            "asetrate=44100*0.78,aresample=44100,atempo=2,"
-            "highpass=f=220,lowpass=f=2800,"
-            "flanger=delay=6:depth=4:regen=55:width=70,"
-            "tremolo=f=12:d=0.35"
-        )
-        noise_amp = 0.015
-    elif difficulty == "High":
-        chain = (
-            "asetrate=44100*1.32,aresample=44100,"
-            "atempo=1.25,"
-            "highpass=f=350,lowpass=f=7500,"
-            "tremolo=f=28:d=0.75,"
-            "flanger=delay=4:depth=6:regen=75:width=85,"
-            "aecho=0.8:0.85:65:0.35,"
-            "acompressor=threshold=0.06:ratio=8:attack=2:release=30,"
-            "volume=2.2"
-        )
-        noise_amp = 0.06
-    filter_complex = (
-        f"[0:a]{chain}[robot];"
-        f"anoisesrc=color=white:amplitude={noise_amp}[noise];"
-        f"[robot][noise]amix=inputs=2:duration=first:weights=1 1[out]"
-    )
-
     process = subprocess.Popen(
         [
             ffmpeg_exe,
@@ -99,80 +36,140 @@ def save_difficulty_audio(audio: AudioSegment, output_path: str, difficulty: str
             "-i",
             "pipe:0",
             "-filter_complex",
-            filter_complex,
+            ROBOT_VOICE_FILTER,
             "-map",
             "[out]",
+            "-f",
+            "mp3",
             "-codec:a",
             "libmp3lame",
             "-b:a",
             "192k",
-            output_path,
+            "pipe:1",
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    _, stderr = process.communicate(input=wav_bytes)
-    if process.returncode != 0:
-        raise RuntimeError(
-            f"FFmpeg {difficulty} filter failed for {output_path}: "
-            f"{stderr.decode('utf-8', errors='ignore')}"
-        )
-        
-def process_hymns_batch(
-    input_folder: str = "raw_hymns", output_folder: str = "challenges_output"
-) -> None:
-    """Scans raw hymns, generates Low/Medium/High tracks, and writes hymn_mapping.json."""
-    if not os.path.exists(input_folder):
-        os.makedirs(input_folder)
-        print(f"Created '{input_folder}'. Put hymn audio files inside and run again.")
-        return
+    stdout, stderr = process.communicate(input=mp3_bytes)
+    if process.returncode != 0 or not stdout:
+        if stderr:
+            print(f"[VOICE FILTER WARNING] {stderr.decode('utf-8', errors='ignore').strip()}")
+        return mp3_bytes
+    return stdout
 
-    os.makedirs(output_folder, exist_ok=True)
-    audio_files = sorted(
-        f for f in os.listdir(input_folder) if f.lower().endswith((".mp3", ".wav", ".m4a"))
-    )
 
-    if not audio_files:
-        print(f"No audio files found in '{input_folder}'.")
-        return
+CONSTANT_CHAT_LINES: dict[str, str] = {
+    "greeting": (
+        "أهلاً! أنا روبوت وحافظ ألحان الكنيسة، لكن برنامج الألحان حصل فيه مشكلة "
+        "وممكن أقول الألحان بطريقة متفهموهاش."
+    ),
+    "ready": "أيوة جاهز! هقول الألحان وأنتم تحاولوا تعرفوا اللحن.",
+    "wrong_hymn": (
+        "في تشويش في الإشارة ومستشعراتي مش مطابقة للتخمين ده! "
+        "اسمع اللحن تاني، أو جرّب مستوى سهل الأول، أو اكتب اسم اللحن بشكل صحيح."
+    ),
+    "wrong_lyric": (
+        "همم، مش متأكد من الإجابة دي أوي! "
+        "ركّز في الكلام واسمع كويس، أو دوس على زرار محتاج تلميح."
+    ),
+    "already_solved_hymn": "أنت أخدت نجمة اللحن ده خلاص، يلا جرّب لحن تاني!",
+    "already_solved_lyric": "أنت أخدت نجمة التحدي ده خلاص، دوس على التالي عشان تجرب اللي بعده!",
+    "no_hymns": "شغّل ملف process_hymns.py الأول عشان أجهّز لك الألحان وأبدأ أسمّعها لك.",
+    "solved_hymn_new": "تمام جدًا! الإشارة اتفكّت صح وأضفت لك النقط والنجمة على رصيدك.",
+    "solved_lyric_new": "ممتاز! إجابتك مظبوطة وأضفت لك ١٠ نقط ونجمة على رصيدك.",
+}
 
-    mapping_data = []
-    print(f"Processing {len(audio_files)} hymns...")
+_manifest_lookup: dict[str, str] | None = None
 
-    for index, filename in enumerate(audio_files, start=1):
-        base_id = f"hymn_id_{index:03d}"
-        display_name = f"Hymn {index}"
-        input_path = os.path.join(input_folder, filename)
-        print(f"  [{display_name}] {filename}")
 
-        audio = load_audio_safely(input_path)
+def _clean_text_for_speech(text: str) -> str:
+    text = re.sub(r"[*_`#]", "", text)
+    text = re.sub(r"[^\w\s\u0600-\u06FF.,!?'\"،؟-]", "", text)
+    return re.sub(r"\s+", " ", text).strip()
 
-        orig_output_path = os.path.join(output_folder, f"{base_id}_original.mp3")
-        save_audio_safely(audio, orig_output_path)
 
-        difficulty_files = {}
-        for diff in ("Low", "Medium", "High"):
-            diff_output_path = os.path.join(output_folder, f"{base_id}_{diff.lower()}.mp3")
-            save_difficulty_audio(audio, diff_output_path, diff)
-            difficulty_files[diff] = diff_output_path
+def _contains_arabic(text: str) -> bool:
+    return bool(re.search(r"[\u0600-\u06FF]", text))
 
-        mapping_data.append(
-            {
-                "id": base_id,
-                "display_name": display_name,
-                "original_filename": filename,
-                "original_file": orig_output_path,
-                "difficulties": difficulty_files,
-            }
-        )
 
-    json_path = os.path.join(output_folder, "hymn_mapping.json")
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(mapping_data, f, indent=4, ensure_ascii=False)
+def _text_key(text: str) -> str:
+    cleaned = re.sub(r"\s+", " ", text.strip())
+    return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
 
-    print(f"Done. Generated {len(mapping_data)} hymn sets in '{output_folder}/'.")
+
+def generate_robot_voice_bytes(text: str, slow: bool = False) -> BytesIO:
+    """Synthesizes speech with gTTS and applies the centralized robot effect."""
+    cleaned = _clean_text_for_speech(text)
+    if not cleaned:
+        cleaned = "Beep boop!"
+
+    lang = "ar" if _contains_arabic(cleaned) else "en"
+    tts = gTTS(text=cleaned, lang=lang, slow=slow)
+    raw_buf = BytesIO()
+    tts.write_to_fp(raw_buf)
+
+    processed = _apply_robot_effect_to_mp3(raw_buf.getvalue())
+    return BytesIO(processed)
+
+
+def _load_manifest_lookup() -> dict[str, str]:
+    global _manifest_lookup
+    if _manifest_lookup is not None:
+        return _manifest_lookup
+
+    lookup: dict[str, str] = {}
+    if os.path.exists(MANIFEST_FILE):
+        with open(MANIFEST_FILE, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+        for key, entry in manifest.items():
+            rel_file = entry.get("file", "")
+            full_path = os.path.join(VOICE_CACHE_DIR, rel_file)
+            if os.path.exists(full_path):
+                lookup[key] = full_path
+
+    _manifest_lookup = lookup
+    return lookup
+
+
+def get_voice_audio(text: str, slow: bool = False) -> BytesIO:
+    """Retrieves pre-rendered robot MP3 audio from voice_cache, or generates it with the robot effect."""
+    lookup = _load_manifest_lookup()
+    cached_path = lookup.get(_text_key(text))
+    if cached_path and os.path.exists(cached_path):
+        with open(cached_path, "rb") as f:
+            return BytesIO(f.read())
+
+    return generate_robot_voice_bytes(text=text, slow=slow)
+
+
+def build_all_voices(output_dir: str = VOICE_CACHE_DIR) -> None:
+    global _manifest_lookup
+    os.makedirs(output_dir, exist_ok=True)
+    manifest: dict[str, dict[str, str]] = {}
+
+    for slug, line in CONSTANT_CHAT_LINES.items():
+        key = _text_key(line)
+        filename = f"{slug}_{key}.mp3"
+        filepath = os.path.join(output_dir, filename)
+
+        print(f"Generating robot voice [{slug}] -> {filepath}")
+        audio_buf = generate_robot_voice_bytes(line, slow=False)
+        with open(filepath, "wb") as f:
+            f.write(audio_buf.getvalue())
+
+        manifest[key] = {
+            "slug": slug,
+            "text": line,
+            "file": filename,
+        }
+
+    with open(MANIFEST_FILE, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=4, ensure_ascii=False)
+
+    _manifest_lookup = None
+    print(f"Done. Saved {len(manifest)} robot voice files in '{output_dir}/'.")
 
 
 if __name__ == "__main__":
-    process_hymns_batch()
+    build_all_voices()
