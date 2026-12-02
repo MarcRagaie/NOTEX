@@ -1,8 +1,9 @@
+# app.py
 import os
 import random
-from typing import List, Optional
+from typing import List, Optional, Tuple
 import streamlit as st
-from generate_voices import get_voice_audio
+from generate_voices import get_chat_reply, get_voice_audio
 from models import Challenge, ChallengeRepository, HymnChallenge, HymnRepository
 from services import AudioProcessingService, ScoreService, VoiceService
 
@@ -85,8 +86,8 @@ class NotexApp:
         )
 
     @staticmethod
-    def _handle_quick_command(user_input: str) -> Optional[str]:
-        """Handles greeting and readiness commands before treating input as a hymn guess."""
+    def _handle_quick_command(user_input: str) -> Optional[Tuple[str, str]]:
+        """Handles greeting and readiness commands; returns (display_reply, voice_line)."""
         cleaned = " ".join(user_input.strip().lower().split())
         normalized = (
             cleaned.replace("أ", "ا")
@@ -97,7 +98,7 @@ class NotexApp:
         )
 
         if "جاهز" in normalized:
-            return "أيوة جاهز! هقول الألحان وأنتم تحاولوا تعرفوا اللحن."
+            return get_chat_reply("ready")
 
         greetings = {
             "اهلا",
@@ -112,10 +113,7 @@ class NotexApp:
         first_word = normalized.split()[0] if normalized.split() else ""
 
         if normalized in greetings or first_word in {"اهلا", "هاي", "هالو", "سلام", "ازيك"}:
-            return (
-                "أهلاً! أنا روبوت وحافظ ألحان الكنيسة، لكن برنامج الألحان حصل فيه مشكلة "
-                "وممكن أقول الألحان بطريقة متفهموهاش."
-            )
+            return get_chat_reply("greeting")
 
         return None
 
@@ -379,7 +377,7 @@ class NotexApp:
         st.markdown("---")
         return challenge
 
-    def _handle_hymn_guess(self, hymn: HymnChallenge, user_input: str) -> str:
+    def _handle_hymn_guess(self, hymn: HymnChallenge, user_input: str) -> Tuple[str, str]:
         if hymn.check_hymn_guess(user_input):
             difficulty = st.session_state.get("selected_difficulty", "Low")
             earned_points = ScoreService.get_points_for_difficulty(difficulty)
@@ -388,47 +386,34 @@ class NotexApp:
                 st.session_state.points += earned_points
                 st.session_state.stars += 1
                 st.session_state.solved_hymns.append(hymn.display_name)
-                reward_text = (
-                    f"\n\n🎉 **+{earned_points} Points ({difficulty}) & +1 Star ⭐ added to your score!** "
-                    "Click **🎲 Random Hymn** or pick another hymn above!"
-                )
                 st.balloons()
-            else:
-                reward_text = "\n\n*(You already earned the star for this hymn—try another one!)*"
+                return get_chat_reply(
+                    "solved_hymn_new",
+                    title=hymn.clean_title,
+                    points=earned_points,
+                    difficulty=difficulty,
+                )
+                return display_reply
 
-            return (
-                f"✅ **BEEP-BOOP! SIGNAL DECODED!**\n\n"
-                f"That was **{hymn.clean_title}**!{reward_text}"
-            )
+            return get_chat_reply("already_solved_hymn")
 
-        return (
-            "🤔 **Static interference—my audio sensors don't match that guess yet!**\n\n"
-            "Try listening again, switching to **Low** difficulty first, or typing the hymn name."
-        )
+        return get_chat_reply("wrong_hymn")
 
-    def _handle_lyric_guess(self, challenge: Challenge, user_input: str) -> str:
+    def _handle_lyric_guess(self, challenge: Challenge, user_input: str) -> Tuple[str, str]:
         if challenge.check_answer(user_input):
             if challenge.id not in st.session_state.solved_challenges:
                 st.session_state.points += ScoreService.POINTS_PER_CHALLENGE
                 st.session_state.stars += 1
                 st.session_state.solved_challenges.append(challenge.id)
-                reward_text = (
-                    "\n\n🎉 **+10 Points & +1 Star ⭐ added to your score!** "
-                    "Click **Next ➡️** above for the next challenge!"
-                )
                 st.balloons()
-            else:
-                reward_text = (
-                    "\n\n*(You already earned the star for this challenge—click "
-                    "**Next ➡️** to try another one!)*"
+                return get_chat_reply(
+                    "solved_lyric_new",
+                    explanation=challenge.correct_explanation,
                 )
 
-            return f"✅ **BEEP-BOOP! YOU GOT IT!**\n\n{challenge.correct_explanation}{reward_text}"
+            return get_chat_reply("already_solved_lyric")
 
-        return (
-            "🤔 **Hmm, my sensors aren't sure about that one!**\n\n"
-            "Try listening closely, or click **💡 Need a Hint?**!"
-        )
+        return get_chat_reply("wrong_lyric")
 
     def _render_chat_section(self, active_target: HymnChallenge | Challenge | None) -> None:
         bot_avatar = self._get_bot_avatar()
@@ -449,20 +434,23 @@ class NotexApp:
 
             quick_reply = self._handle_quick_command(user_input)
             if quick_reply is not None:
-                reply = quick_reply
+                reply, voice_line = quick_reply
             elif isinstance(active_target, HymnChallenge):
-                reply = self._handle_hymn_guess(active_target, user_input)
+                reply, voice_line = self._handle_hymn_guess(active_target, user_input)
             elif isinstance(active_target, Challenge):
-                reply = self._handle_lyric_guess(active_target, user_input)
+                reply, voice_line = self._handle_lyric_guess(active_target, user_input)
             else:
-                reply = "Run `python process_hymns.py` first so I have hymns to decode!"
+                reply, voice_line = get_chat_reply("no_hymns")
 
             st.session_state.messages.append({"role": "assistant", "content": reply})
 
             if st.session_state.voice_enabled:
-                st.session_state.latest_audio = get_voice_audio(reply)
+                st.session_state.latest_audio = get_voice_audio(voice_line)
 
             st.rerun()
+            if st.session_state.get("trigger_balloons"):
+                st.balloons()
+                st.session_state.trigger_balloons = False
 
     def run(self) -> None:
         st.set_page_config(

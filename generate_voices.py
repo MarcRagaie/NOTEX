@@ -1,26 +1,18 @@
+# generate_voices.py
 import hashlib
 from io import BytesIO
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 from gtts import gTTS
 import imageio_ffmpeg
 
-VOICE_CACHE_DIR = "voice_cache"
-MANIFEST_FILE = os.path.join(VOICE_CACHE_DIR, "voice_manifest.json")
+BASE_DIR = Path(__file__).resolve().parent
+VOICE_CACHE_DIR = str(BASE_DIR / "voice_cache")
+MANIFEST_FILE = str(BASE_DIR / "voice_cache" / "voice_manifest.json")
 
-# Edit the robot voice filter chain here in one place
-# ROBOT_VOICE_FILTER = (
-#     "[0:a]"
-#     "asetrate=44100*1.06,aresample=44100,"
-#     "atempo=1.08,"
-#     "highpass=f=160,"
-#     "lowpass=f=3800,"
-#     "flanger=delay=2:depth=2:regen=35:width=50,"
-#     "acompressor=threshold=0.15:ratio=3:attack=5:release=60,"
-#     "volume=1.3"
-#     "[out]"
 VOICE_NOISE_AMP = 0.02
 
 ROBOT_VOICE_FILTER = (
@@ -33,6 +25,93 @@ ROBOT_VOICE_FILTER = (
     f"anoisesrc=color=white:amplitude={VOICE_NOISE_AMP}[noise];"
     f"[robot][noise]amix=inputs=2:duration=first:weights=1 1[out]"
 )
+
+CHAT_REPLIES: dict[str, dict[str, str]] = {
+    "greeting": {
+        "voice": (
+            "أهلاً! أنا روبوت وحافظ ألحان الكنيسة، لكن برنامج الألحان حصل فيه مشكلة "
+            "وممكن أقول الألحان بطريقة متفهموهاش."
+        ),
+        "display": (
+            "أهلاً! أنا روبوت وحافظ ألحان الكنيسة، لكن برنامج الألحان حصل فيه مشكلة "
+            "وممكن أقول الألحان بطريقة متفهموهاش."
+        ),
+    },
+    "ready": {
+        "voice": "أيوة جاهز! هقول الألحان وأنتم تحاولوا تعرفوا اللحن.",
+        "display": "أيوة جاهز! هقول الألحان وأنتم تحاولوا تعرفوا اللحن.",
+    },
+    "wrong_hymn": {
+        "voice": (
+            "! مش هو ده اللحن يا بطل! 😄 "
+            "حاول تاني، واسمع كويس، !"
+        ),
+        "display": (
+            "أوووه! مش هو ده اللحن يا بطل! 😄 "
+            "حاول تاني، واسمع كويس، أنا واثق إنك هتعرفه!"
+        ),
+    },
+    "wrong_lyric": {
+        "voice": (
+            "همم، مش متأكد من الإجابة دي أوي! "
+            "ركّز في الكلام واسمع كويس، أو دوس على زرار محتاج تلميح."
+        ),
+        "display": (
+            "🤔 **همم، مش متأكد من الإجابة دي أوي!**\n\n"
+            "ركّز في الكلام واسمع كويس، أو دوس على زرار محتاج تلميح."
+        ),
+    },
+    "already_solved_hymn": {
+        "voice": "أنت أخدت نجمة اللحن ده خلاص، يلا جرّب لحن تاني!",
+        "display": "أنت أخدت نجمة اللحن ده خلاص، يلا جرّب لحن تاني!",
+    },
+    "already_solved_lyric": {
+        "voice": "أنت أخدت نجمة التحدي ده خلاص، دوس على التالي عشان تجرب اللي بعده!",
+        "display": "أنت أخدت نجمة التحدي ده خلاص، دوس على التالي عشان تجرب اللي بعده!",
+    },
+    "no_hymns": {
+        "voice": "شغّل ملف process_hymns.py الأول عشان أجهّز لك الألحان وأبدأ أسمّعها لك.",
+        "display": "شغّل ملف `process_hymns.py` الأول عشان أجهّز لك الألحان وأبدأ أسمّعها لك.",
+    },
+    "solved_hymn_new": {
+        "voice": "برافوو! عرفت اللحن صح! كسبت نقط ونجمة جديدة! يلا نكمل ونسمع لحن تاني!",
+        "display": (
+            "✅ **تمام جدًا! الإشارة اتفكّت صح!**\n\n"
+            "اللحن هو **{title}** — **+{points} نقط ({difficulty}) و+1 نجمة ⭐** اتضافوا لرصيدك!"
+        ),
+    },
+    "solved_lyric_new": {
+        "voice": "ممتاز! إجابتك مظبوطة وأضفت لك ١٠ نقط ونجمة على رصيدك.",
+        "display": (
+            "✅ **ممتاز! إجابتك مظبوطة!**\n\n"
+            "{explanation}\n\n**+10 نقط و+1 نجمة ⭐** اتضافوا لرصيدك!"
+        ),
+    },
+}
+
+CONSTANT_CHAT_LINES: dict[str, str] = {
+    key: val["voice"] for key, val in CHAT_REPLIES.items()
+}
+
+_manifest_lookup: dict[str, str] | None = None
+
+
+def get_chat_reply(event_key: str, **kwargs) -> tuple[str, str]:
+    """Returns (display_text, voice_text) from a single centralized reply definition."""
+    fallback = CHAT_REPLIES.get(
+        "wrong_hymn",
+        {
+            "display": "في تشويش في الإشارة، جرّب تاني.",
+            "voice": "في تشويش في الإشارة، جرّب تاني.",
+        },
+    )
+    entry = CHAT_REPLIES.get(event_key, fallback)
+    display_text = entry.get("display", fallback["display"])
+    voice_text = entry.get("voice", fallback["voice"])
+    if kwargs:
+        display_text = display_text.format(**kwargs)
+        voice_text = voice_text.format(**kwargs)
+    return display_text, voice_text
 
 
 def _apply_robot_effect_to_mp3(mp3_bytes: bytes) -> bytes:
@@ -67,28 +146,6 @@ def _apply_robot_effect_to_mp3(mp3_bytes: bytes) -> bytes:
     return stdout
 
 
-CONSTANT_CHAT_LINES: dict[str, str] = {
-    "greeting": (
-        "أهلاً! أنا روبوت وحافظ ألحان الكنيسة، لكن برنامج الألحان حصل فيه مشكلة "
-        "وممكن أقول الألحان بطريقة متفهموهاش."
-    ),
-    "ready": "أنا جاهز! هقول الألحان وأنتم تحاولوا تعرفوا اللحن.",
-    "wrong_hymn": (
-        "في تشويش في الإشارة ومستشعراتي مش مطابقة للتخمين ده! "
-        "اسمع اللحن تاني، أو جرّب مستوى سهل الأول، أو اكتب اسم اللحنبشكل صحيح."
-    ),
-    "wrong_lyric": (
-        "همم، مش متأكد من الإجابة دي أوي! "
-        "ركّز في الكلام واسمع كويس، أو دوس على زرار محتاج تلميح."
-    ),
-    "already_solved_hymn": "أنت أخدت نجمة اللحن ده خلاص، يلا جرّب لحن تاني!",
-    "already_solved_lyric": "أنت أخدت نجمة التحدي ده خلاص، دوس على التالي عشان تجرب اللي بعده!",
-    "no_hymns": "شغّل ملف process_hymns.py الأول عشان أجهّز لك الألحان وأبدأ أسمّعها لك.",
-}
-
-_manifest_lookup: dict[str, str] | None = None
-
-
 def _clean_text_for_speech(text: str) -> str:
     text = re.sub(r"[*_`#]", "", text)
     text = re.sub(r"[^\w\s\u0600-\u06FF.,!?'\"،؟-]", "", text)
@@ -102,7 +159,6 @@ def _contains_arabic(text: str) -> bool:
 def _text_key(text: str) -> str:
     cleaned = re.sub(r"\s+", " ", text.strip())
     return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
-
 
 
 def generate_robot_voice_bytes(text: str, slow: bool = False) -> BytesIO:
