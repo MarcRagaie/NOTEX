@@ -83,3 +83,33 @@ Voice synthesis, robot audio filtering via FFmpeg, and cached voice lookups are 
 
 - **Robot assistant voice:** Edit `ROBOT_VOICE_FILTER` (and `VOICE_NOISE_AMP` if used) inside `generate_voices.py`, then re-run `python generate_voices.py` to refresh `voice_cache/`.
 - **Hymn difficulty levels:** Adjust the FFmpeg chains inside `process_hymns.py`, then re-run `python process_hymns.py` to regenerate `challenges_output/`.
+
+
+## Audio Processing Configuration (`process_hymns.py`)
+
+Adjust these constants in `process_hymns.py` to tune the **High** difficulty warped hymn audio before regenerating the files in `challenges_output/`.
+
+### Speed, Pitch & Blur (Most Impactful)
+
+| Setting | Purpose & Tuning Guide |
+| --- | --- |
+| `HIGH_PITCH_FACTOR` | Raises the pitch **and** speeds the hymn up by the same amount (like a sped-up tape). `1.0` = unchanged, `2.0` = one octave up & 2× faster, `3` = ~19 semitones up & 3× faster. At `3×`, the rhythm is hard for children to follow—try **`1.5` to `2.0`**. |
+| `HIGH_TEMPO_FACTOR` | Speeds up the track **without** changing the pitch. `1.0` = no extra speed. Keep at `1.0` unless you want the hymn even faster. |
+| `HIGH_SMEAR_MS` | Blurs fast-changing sounds such as consonants. Higher values blur words more, though notes can get mushy (`60` blurs a little, `120` blurs more). Lower it if the melody becomes hard to follow. |
+| `HIGH_PHASE_JITTER` | Scrambles fine timing inside the sound, turning words into a crowd-like blur while keeping pitch intact (`0` = off, `1` = strongest). Lower it for a clearer melody; raise it if words are still understandable. |
+
+### Noise & Loudness
+
+| Setting | Purpose & Tuning Guide |
+| --- | --- |
+| `HIGH_NOISE_REL_DB` | Sets how loud the hiss is relative to the voice. `-19` is quiet; `-12` is much noisier. Louder hiss hides words more, but also masks the melody—try **`-15`** for a bit more hiss. |
+| `HIGH_NOISE_SLOPE` | Controls the character of the hiss (`0` = bright white-noise static, `~1` = darker rumble). Leave at **`0.7`** unless the hiss sounds wrong. |
+| `HIGH_TARGET_RMS` | Controls overall output volume. **`0.132`** matches the reference track. Lower it to play quieter. |
+
+### Tone Matching
+
+| Setting | Purpose & Tuning Guide |
+| --- | --- |
+| `HIGH_MAX_EQ_DB` | Limits how far the script reshapes the tone to match the reference audio. Larger values follow the reference more closely; smaller values preserve more of the original sound. |
+| `REFERENCE_PATH`, `REFERENCE_PROFILE_CACHE`, `REFERENCE_SKIP_SECONDS` | Control which file the tone is copied from. The first ~4 seconds of the reference aren't hymn audio, so they are skipped. **If you change the reference file, delete the cache file** so it is measured again. |
+| `PROFILE_FREQS` | Frequency points used to measure the tone. Leave as-is. |
