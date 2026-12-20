@@ -2,8 +2,9 @@
 raw_hymns/
 challenges_output/
 voice_cache/
-chaos_bg
-chaos_bg.*
+hymn_id_001_high
+hymn_id_001_high.*
+
 
 # Python & environment artifacts
 __pycache__/
