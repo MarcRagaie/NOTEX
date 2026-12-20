@@ -1,4 +1,4 @@
-# process_hymns.py
+
 
 from io import BytesIO
 import json
@@ -10,24 +10,71 @@ import numpy as np
 from pydub import AudioSegment
 
 # --------------------------------------------------------------------------- #
-# "High" difficulty settings (tune these)
+# Reference sound (all levels copy its tone and loudness)
 # --------------------------------------------------------------------------- #
-
-REFERENCE_PATH = "chaos_bg.mp3"            # the sound High should match
+REFERENCE_PATH = "chaos_bg.mp3"            # the sound the levels should be based on
 REFERENCE_PROFILE_CACHE = "chaos_bg_profile.json"
 REFERENCE_SKIP_SECONDS = 4.0               # first ~3.8 s of the reference is not hymn audio
-HIGH_PITCH_FACTOR = 3                    # measured: reference is the hymn one octave up and 2x faster
-HIGH_TEMPO_FACTOR = 1.0                   
-HIGH_NOISE_REL_DB = -15.0                  # noise level relative to the voice (reference ~ -19 dB)
-HIGH_NOISE_SLOPE = 0.7                     # noise ~ 1/f^0.7 amplitude (tilted, not white)
-HIGH_TARGET_RMS = 0.132                    # loudness of the reference
-HIGH_SMEAR_MS = 180                       # short time-smear (0 = off)  to make words hard to understand
-HIGH_PHASE_JITTER = 1                     # 0..1, random phase = mushy choir-like texture, words unclear
-HIGH_MAX_EQ_DB = 15.0                      # limit on spectral-matching boost/cut
 PROFILE_FREQS = np.geomspace(50, 16000, 96)
 
+# --------------------------------------------------------------------------- #
+# HIGH
+# --------------------------------------------------------------------------- #
+HIGH_PITCH_FACTOR = 3                      # pitch up + speed up together (1.0 = unchanged)
+HIGH_TEMPO_FACTOR = 1.5                    # extra speed without changing pitch
+HIGH_NOISE_REL_DB = -14.0                  # hiss level relative to the voice
+HIGH_NOISE_SLOPE = 0.7                     # noise ~ 1/f^0.7 amplitude (tilted, not white)
+HIGH_TARGET_RMS = 0.132                    # overall loudness
+HIGH_SMEAR_MS = 180                        # time-smear, words hard to understand (0 = off)
+HIGH_PHASE_JITTER = 1                      # 0..1, random phase = mushy choir-like texture
+HIGH_MAX_EQ_DB = 15.0                      # limit on spectral-matching boost/cut
 
-print(f"Using bundled FFmpeg: {imageio_ffmpeg.get_ffmpeg_exe()}")
+# --------------------------------------------------------------------------- #
+# MEDIUM
+# --------------------------------------------------------------------------- #
+MEDIUM_PITCH_FACTOR = 2.0
+MEDIUM_TEMPO_FACTOR = 1.5
+MEDIUM_NOISE_REL_DB = -17.0
+MEDIUM_NOISE_SLOPE = 0.7
+MEDIUM_TARGET_RMS = 0.132
+MEDIUM_SMEAR_MS = 150
+MEDIUM_PHASE_JITTER = 0.7
+MEDIUM_MAX_EQ_DB = 15.0
+
+# --------------------------------------------------------------------------- #
+# LOW
+# --------------------------------------------------------------------------- #
+LOW_PITCH_FACTOR = 1.5
+LOW_TEMPO_FACTOR = 1.0
+LOW_NOISE_REL_DB = -20.0
+LOW_NOISE_SLOPE = 0.7
+LOW_TARGET_RMS = 0.132
+LOW_SMEAR_MS = 100
+LOW_PHASE_JITTER = 0.4
+LOW_MAX_EQ_DB = 15.0
+
+DIFFICULTY_SETTINGS = {
+    "Low": {
+        "pitch": LOW_PITCH_FACTOR, "tempo": LOW_TEMPO_FACTOR,
+        "noise_db": LOW_NOISE_REL_DB, "noise_slope": LOW_NOISE_SLOPE,
+        "rms": LOW_TARGET_RMS, "smear_ms": LOW_SMEAR_MS,
+        "jitter": LOW_PHASE_JITTER, "max_eq_db": LOW_MAX_EQ_DB,
+    },
+    "Medium": {
+        "pitch": MEDIUM_PITCH_FACTOR, "tempo": MEDIUM_TEMPO_FACTOR,
+        "noise_db": MEDIUM_NOISE_REL_DB, "noise_slope": MEDIUM_NOISE_SLOPE,
+        "rms": MEDIUM_TARGET_RMS, "smear_ms": MEDIUM_SMEAR_MS,
+        "jitter": MEDIUM_PHASE_JITTER, "max_eq_db": MEDIUM_MAX_EQ_DB,
+    },
+    "High": {
+        "pitch": HIGH_PITCH_FACTOR, "tempo": HIGH_TEMPO_FACTOR,
+        "noise_db": HIGH_NOISE_REL_DB, "noise_slope": HIGH_NOISE_SLOPE,
+        "rms": HIGH_TARGET_RMS, "smear_ms": HIGH_SMEAR_MS,
+        "jitter": HIGH_PHASE_JITTER, "max_eq_db": HIGH_MAX_EQ_DB,
+    },
+}
+
+
 def load_audio_safely(input_path: str) -> AudioSegment:
     """Loads an audio file using bundled FFmpeg via subprocess."""
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
@@ -67,7 +114,7 @@ AudioSegment.converter = imageio_ffmpeg.get_ffmpeg_exe()
 
 
 # --------------------------------------------------------------------------- #
-# High difficulty: match the tonal balance / noise / loudness of chaos_bg.mp3
+# Difficulty processing: speed/pitch, word smear, tone matching, noise, loudness
 # --------------------------------------------------------------------------- #
 def _ffmpeg_to_float(source, af: str, sr: int = 44100) -> np.ndarray:
     """Decodes a file path (str) or wav bytes through ffmpeg (optional filter) -> mono float samples."""
@@ -105,11 +152,18 @@ def _band_profile_db(x: np.ndarray, sr: int = 44100) -> np.ndarray:
     return 10 * np.log10(out + 1e-20)
 
 
+_REFERENCE_PROFILE = None
+
+
 def get_reference_profile() -> np.ndarray:
-    """Spectrum of chaos_bg.mp3 (cached in a small JSON file)."""
+    """Spectrum of chaos_bg.mp3 (cached in memory and in a small JSON file)."""
+    global _REFERENCE_PROFILE
+    if _REFERENCE_PROFILE is not None:
+        return _REFERENCE_PROFILE
     if os.path.exists(REFERENCE_PROFILE_CACHE):
         with open(REFERENCE_PROFILE_CACHE, "r", encoding="utf-8") as f:
-            return np.array(json.load(f))
+            _REFERENCE_PROFILE = np.array(json.load(f))
+        return _REFERENCE_PROFILE
     if not os.path.exists(REFERENCE_PATH):
         raise FileNotFoundError(f"Reference sound '{REFERENCE_PATH}' not found next to the script.")
     # pass the path (not a pipe): chaos_bg.mp3 is really an MP4 video and needs seeking
@@ -120,6 +174,7 @@ def get_reference_profile() -> np.ndarray:
     prof = _band_profile_db(x)
     with open(REFERENCE_PROFILE_CACHE, "w", encoding="utf-8") as f:
         json.dump(prof.tolist(), f)
+    _REFERENCE_PROFILE = prof
     return prof
 
 
@@ -133,19 +188,22 @@ def _smooth_time(m: np.ndarray, k: int) -> np.ndarray:
     return m
 
 
-def _smear_words(x: np.ndarray, sr: int = 44100, n: int = 4096, hop: int = 1024) -> np.ndarray:
+def _smear_words(
+    x: np.ndarray, smear_ms: float, jitter: float, sr: int = 44100, n: int = 4096, hop: int = 1024
+) -> np.ndarray:
     """Blurs fast spectral changes (consonants, word edges) but keeps pitch/harmonics,
     so the voice is still there but the words become unclear."""
-    if HIGH_SMEAR_MS <= 0:
+    if smear_ms <= 0 and jitter <= 0:
         return x
     win = np.hanning(n)
     padded = np.pad(x, (n, n + hop))
     frames = np.lib.stride_tricks.sliding_window_view(padded, n)[::hop]
     spec = np.fft.rfft(frames * win, axis=1).astype(np.complex64)
     mag, phase = np.abs(spec), np.angle(spec)
-    mag = _smooth_time(mag, int(round(HIGH_SMEAR_MS / 1000 * sr / hop)))
+    if smear_ms > 0:
+        mag = _smooth_time(mag, int(round(smear_ms / 1000 * sr / hop)))
     rng = np.random.default_rng(99)
-    phase = phase + rng.uniform(-np.pi, np.pi, phase.shape).astype(np.float32) * HIGH_PHASE_JITTER
+    phase = phase + rng.uniform(-np.pi, np.pi, phase.shape).astype(np.float32) * jitter
     out_frames = np.fft.irfft(mag * np.exp(1j * phase), n=n, axis=1) * win
     out = np.zeros(hop * (len(out_frames) - 1) + n)
     norm = np.zeros_like(out)
@@ -156,11 +214,11 @@ def _smear_words(x: np.ndarray, sr: int = 44100, n: int = 4096, hop: int = 1024)
     return out[n: n + len(x)]
 
 
-def _spectral_match(x: np.ndarray, ref_db: np.ndarray, sr: int = 44100) -> np.ndarray:
+def _spectral_match(x: np.ndarray, ref_db: np.ndarray, max_eq_db: float, sr: int = 44100) -> np.ndarray:
     """Zero-phase EQ so x's average spectrum follows the reference's."""
     gain_db = ref_db - _band_profile_db(x, sr)
     gain_db -= np.median(gain_db)
-    gain_db = np.clip(gain_db, -HIGH_MAX_EQ_DB, HIGH_MAX_EQ_DB)
+    gain_db = np.clip(gain_db, -max_eq_db, max_eq_db)
     gain_db = np.convolve(np.pad(gain_db, 1, mode="edge"), np.ones(3) / 3, mode="valid")
 
     spec = np.fft.rfft(x)
@@ -181,39 +239,42 @@ def _tilted_noise(n: int, slope: float, rng: np.random.Generator) -> np.ndarray:
     return noise / (noise.std() + 1e-12)
 
 
-def save_high_difficulty_audio(audio: AudioSegment, output_path: str) -> None:
-    """High = pitched/sped-up hymn, EQ-matched to chaos_bg.mp3, with tilted noise."""
+def save_difficulty_audio(audio: AudioSegment, output_path: str, difficulty: str) -> None:
+    """Builds the Low / Medium / High track from the settings at the top of the file."""
+    if difficulty not in DIFFICULTY_SETTINGS:
+        raise ValueError(f"Unknown difficulty: {difficulty}")
+    cfg = DIFFICULTY_SETTINGS[difficulty]
     sr = 44100
+
     wav_io = BytesIO()
     audio.export(wav_io, format="wav")
 
-    # 1) pitch + speed (same as before), mono float samples
+    # 1) pitch + speed, mono float samples
     af = (
-        f"asetrate={audio.frame_rate}*{HIGH_PITCH_FACTOR},aresample={sr},"
-        f"atempo={HIGH_TEMPO_FACTOR}"
+        f"asetrate={audio.frame_rate}*{cfg['pitch']},aresample={sr},"
+        f"atempo={cfg['tempo']}"
     )
     x = _ffmpeg_to_float(wav_io.getvalue(), af, sr)
 
-    # 2a) smear the words so they are hard to understand
-    x = _smear_words(x, sr)
+    # 2) smear the words so they are hard to understand
+    x = _smear_words(x, cfg["smear_ms"], cfg["jitter"], sr)
 
-    # 2b) match the reference's tonal balance
-    x = _spectral_match(x, get_reference_profile(), sr)
+    # 3) match the reference's tonal balance
+    x = _spectral_match(x, get_reference_profile(), cfg["max_eq_db"], sr)
 
-    # 3) add low-level tilted noise (-19 dB relative to the voice)
+    # 4) add low-level tilted noise relative to the voice
     rng = np.random.default_rng(1234)
-    noise_gain = x.std() * 10 ** (HIGH_NOISE_REL_DB / 20)
-    x = x + _tilted_noise(len(x), HIGH_NOISE_SLOPE, rng) * noise_gain
+    noise_gain = x.std() * 10 ** (cfg["noise_db"] / 20)
+    x = x + _tilted_noise(len(x), cfg["noise_slope"], rng) * noise_gain
 
-    # 4) match loudness, soft-limit peaks
-    x *= HIGH_TARGET_RMS / (x.std() + 1e-12)
-    # soft limiter: untouched below 0.7, gently rounds peaks above it
+    # 5) match loudness, soft-limit peaks (untouched below 0.7)
+    x *= cfg["rms"] / (x.std() + 1e-12)
     knee = 0.7
     over = np.abs(x) > knee
     x[over] = np.sign(x[over]) * (knee + (1 - knee) * np.tanh((np.abs(x[over]) - knee) / (1 - knee)))
     pcm = (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
 
-    # 5) encode to MP3 (mono source duplicated to stereo)
+    # 6) encode to MP3 (mono source duplicated to both channels)
     if os.path.exists(output_path):
         os.remove(output_path)
     p = subprocess.run(
@@ -225,62 +286,9 @@ def save_high_difficulty_audio(audio: AudioSegment, output_path: str) -> None:
         input=pcm, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     if p.returncode != 0:
-        raise RuntimeError(f"FFmpeg High encode failed for {output_path}: {p.stderr.decode('utf-8', errors='ignore')}")
-
-
-def save_difficulty_audio(audio: AudioSegment, output_path: str, difficulty: str) -> None:
-    """Applies speed, pitch, robot modulation, and noise filters for each difficulty."""
-    if difficulty == "High":
-        save_high_difficulty_audio(audio, output_path)
-        return
-
-    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    wav_io = BytesIO()
-    audio.export(wav_io, format="wav")
-    wav_bytes = wav_io.getvalue()
-
-    if os.path.exists(output_path):
-        os.remove(output_path)
-
-    if difficulty == "Low":
-        chain = (
-            "asetrate=44100*1.12,aresample=44100,atempo=1.5,"
-            "highpass=f=320,lowpass=f=2800,flanger=delay=6:depth=3:regen=40:width=70"
-        )
-        noise_amp = 0.02
-    elif difficulty == "Medium":
-        chain = (
-            "asetrate=44100*0.78,aresample=44100,atempo=2,"
-            "highpass=f=220,lowpass=f=2800,"
-            "flanger=delay=6:depth=4:regen=55:width=70,"
-            "tremolo=f=12:d=0.35"
-        )
-        noise_amp = 0.015
-    else:
-        raise ValueError(f"Unknown difficulty: {difficulty}")
-
-    filter_complex = (
-        f"[0:a]{chain}[robot];"
-        f"anoisesrc=color=white:amplitude={noise_amp}[noise];"
-        f"[robot][noise]amix=inputs=2:duration=first:weights=1 1[out]"
-    )
-
-    process = subprocess.Popen(
-        [
-            ffmpeg_exe, "-y", "-i", "pipe:0",
-            "-filter_complex", filter_complex,
-            "-map", "[out]",
-            "-codec:a", "libmp3lame", "-b:a", "192k", output_path,
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    _, stderr = process.communicate(input=wav_bytes)
-    if process.returncode != 0:
         raise RuntimeError(
-            f"FFmpeg {difficulty} filter failed for {output_path}: "
-            f"{stderr.decode('utf-8', errors='ignore')}"
+            f"FFmpeg {difficulty} encode failed for {output_path}: "
+            f"{p.stderr.decode('utf-8', errors='ignore')}"
         )
 
 
