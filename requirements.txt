@@ -2,5 +2,5 @@ streamlit
 gTTS
 imageio-ffmpeg
 pydub
-
+numpy
 
