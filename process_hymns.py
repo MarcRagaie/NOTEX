@@ -8,7 +8,7 @@ import subprocess
 import imageio_ffmpeg
 import numpy as np
 from pydub import AudioSegment
-
+from pathlib import Path
 # --------------------------------------------------------------------------- #
 # Reference sound (all levels copy its tone and loudness)
 # --------------------------------------------------------------------------- #
@@ -321,12 +321,12 @@ def process_hymns_batch(
 
         audio = load_audio_safely(input_path)
 
-        orig_output_path = os.path.join(output_folder, f"{base_id}_original.mp3")
+        orig_output_path = Path(output_folder, f"{base_id}_original.mp3").as_posix()
         save_audio_safely(audio, orig_output_path)
 
         difficulty_files = {}
         for diff in ("Low", "Medium", "High"):
-            diff_output_path = os.path.join(output_folder, f"{base_id}_{diff.lower()}.mp3")
+            diff_output_path = Path(output_folder, f"{base_id}_{diff.lower()}.mp3").as_posix()
             save_difficulty_audio(audio, diff_output_path, diff)
             difficulty_files[diff] = diff_output_path
 
